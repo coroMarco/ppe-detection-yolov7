@@ -1,0 +1,21 @@
+# PPE dataset paths: update these split locations for each run.
+train: /kaggle/working/ppe/images/train
+val: /kaggle/working/ppe/images/val
+test: /kaggle/working/ppe/images/test
+
+nc: 14
+names:
+  - Fall-Detected
+  - Gloves
+  - Goggles
+  - Hardhat
+  - Ladder
+  - Mask
+  - NO-Gloves
+  - NO-Goggles
+  - NO-Hardhat
+  - NO-Mask
+  - NO-Safety Vest
+  - Person
+  - Safety Cone
+  - Safety Vest

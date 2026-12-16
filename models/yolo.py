@@ -779,6 +779,10 @@ def parse_model(d, ch):  # model_dict, input_channels(3)
                 n = 1
         elif m is nn.BatchNorm2d:
             args = [ch[f]]
+        elif m is CoordAtt:
+            c1 = ch[f]
+            c2 = c1
+            args = [c1, c2, *args]
         elif m is Concat:
             c2 = sum([ch[x] for x in f])
         elif m is Chuncat:
