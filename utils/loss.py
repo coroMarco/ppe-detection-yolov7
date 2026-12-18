@@ -148,6 +148,48 @@ class FocalLoss(nn.Module):
             return loss
 
 
+class ClassWeightedFocalLoss(nn.Module):
+    """BCE with pos_weight, (1-p_t)^gamma, and optional per-class weights."""
+
+    def __init__(self, pos_weight=None, gamma=0.0, class_weights=None):
+        super(ClassWeightedFocalLoss, self).__init__()
+        self.loss_fcn = nn.BCEWithLogitsLoss(pos_weight=pos_weight, reduction='none')
+        self.gamma = gamma
+        if class_weights is not None:
+            class_weights = torch.as_tensor(class_weights, dtype=torch.float32)
+            if class_weights.ndim != 1:
+                raise AssertionError("class_weights must be a one-dimensional vector")
+            self.register_buffer('class_weights', class_weights)
+        else:
+            self.class_weights = None
+
+    def forward(self, pred, true):
+        loss = self.loss_fcn(pred, true)
+        pred_prob = torch.sigmoid(pred)
+        p_t = true * pred_prob + (1 - true) * (1 - pred_prob)
+        loss = loss * (1.0 - p_t) ** self.gamma
+        if self.class_weights is not None:
+            assert self.class_weights.numel() == pred.shape[-1], (
+                "class_weights length must match the number of prediction classes")
+            loss = loss * self.class_weights.to(device=pred.device).view(1, -1)
+        return loss.mean()
+
+
+def build_cls_criterion(h, device, nc):
+    """Classification criterion using pos_weight + (1-p_t)^gamma + class_weights (no alpha_t)."""
+    pos_weight = torch.tensor([h['cls_pw']], device=device)
+    assert h.get('fl_gamma', 0.0) == 0.0, (
+        "Legacy fl_gamma must be 0.0 when using build_cls_criterion so BCEobj is not altered.")
+    gamma = h.get('cls_fl_gamma', 0.0)
+    weights = h.get('cls_weights', None)
+    if gamma <= 0 and weights is None:
+        return nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    if weights is not None:
+        assert len(weights) == nc, "cls_weights length must equal nc (%d); got %d" % (nc, len(weights))
+        weights = torch.tensor(weights, dtype=torch.float32, device=device)
+    return ClassWeightedFocalLoss(pos_weight, gamma, weights)
+
+
 class QFocalLoss(nn.Module):
     # Wraps Quality focal loss around existing loss_fcn(), i.e. criteria = FocalLoss(nn.BCEWithLogitsLoss(), gamma=1.5)
     def __init__(self, loss_fcn, gamma=1.5, alpha=0.25):
@@ -427,18 +469,13 @@ class ComputeLoss:
         h = model.hyp  # hyperparameters
 
         # Define criteria
-        BCEcls = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([h['cls_pw']], device=device))
+        det = model.module.model[-1] if is_parallel(model) else model.model[-1]  # Detect() module
+        BCEcls = build_cls_criterion(h, device, det.nc)
         BCEobj = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([h['obj_pw']], device=device))
 
         # Class label smoothing https://arxiv.org/pdf/1902.04103.pdf eqn 3
         self.cp, self.cn = smooth_BCE(eps=h.get('label_smoothing', 0.0))  # positive, negative BCE targets
 
-        # Focal loss
-        g = h['fl_gamma']  # focal loss gamma
-        if g > 0:
-            BCEcls, BCEobj = FocalLoss(BCEcls, g), FocalLoss(BCEobj, g)
-
-        det = model.module.model[-1] if is_parallel(model) else model.model[-1]  # Detect() module
         self.balance = {3: [4.0, 1.0, 0.4]}.get(det.nl, [4.0, 1.0, 0.25, 0.06, .02])  # P3-P7
         #self.balance = {3: [4.0, 1.0, 0.4]}.get(det.nl, [4.0, 1.0, 0.25, 0.1, .05])  # P3-P7
         #self.balance = {3: [4.0, 1.0, 0.4]}.get(det.nl, [4.0, 1.0, 0.5, 0.4, .1])  # P3-P7
@@ -561,18 +598,13 @@ class ComputeLossOTA:
         h = model.hyp  # hyperparameters
 
         # Define criteria
-        BCEcls = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([h['cls_pw']], device=device))
+        det = model.module.model[-1] if is_parallel(model) else model.model[-1]  # Detect() module
+        BCEcls = build_cls_criterion(h, device, det.nc)
         BCEobj = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([h['obj_pw']], device=device))
 
         # Class label smoothing https://arxiv.org/pdf/1902.04103.pdf eqn 3
         self.cp, self.cn = smooth_BCE(eps=h.get('label_smoothing', 0.0))  # positive, negative BCE targets
 
-        # Focal loss
-        g = h['fl_gamma']  # focal loss gamma
-        if g > 0:
-            BCEcls, BCEobj = FocalLoss(BCEcls, g), FocalLoss(BCEobj, g)
-
-        det = model.module.model[-1] if is_parallel(model) else model.model[-1]  # Detect() module
         self.balance = {3: [4.0, 1.0, 0.4]}.get(det.nl, [4.0, 1.0, 0.25, 0.06, .02])  # P3-P7
         self.ssi = list(det.stride).index(16) if autobalance else 0  # stride 16 index
         self.BCEcls, self.BCEobj, self.gr, self.hyp, self.autobalance = BCEcls, BCEobj, model.gr, h, autobalance
